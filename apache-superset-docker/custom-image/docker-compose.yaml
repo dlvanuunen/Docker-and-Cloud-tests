@@ -1,0 +1,110 @@
+x-superset-common: &superset-common
+  image: custom-superset:6.1.0
+  env_file: .env
+  volumes:
+    - ./config/superset_config.py:/app/pythonpath/superset_config.py:ro
+  depends_on:
+    - superset-db
+    - superset-redis
+services:
+  superset-db:
+    image: postgres:16
+    container_name: superset-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: superset
+      POSTGRES_USER: superset
+      POSTGRES_PASSWORD: ${SUPERSET_DB_PASSWORD}
+    volumes:
+      - superset-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "superset"]
+      interval: 10s
+      retries: 3
+  superset-redis:
+    image: redis:7-alpine
+    container_name: superset-redis
+    restart: unless-stopped
+    volumes:
+      - superset-redis-data:/data
+  superset-init:
+    <<: *superset-common
+    build: .
+    container_name: superset-init
+    command: >
+      bash -c "superset db upgrade &&
+      superset fab create-admin --username ${SUPERSET_ADMIN_USER} --firstname Admin --lastname User --email ${SUPERSET_ADMIN_EMAIL} --password ${SUPERSET_ADMIN_PASSWORD} &&
+      superset init"
+    depends_on:
+      superset-db:
+        condition: service_healthy
+  superset:
+    <<: *superset-common
+    container_name: superset
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8088:8088"
+    depends_on:
+      - superset-init
+  superset-worker:
+    <<: *superset-common
+    container_name: superset-worker
+    restart: unless-stopped
+    command: celery --app=superset.tasks.celery_app:app worker
+    depends_on:
+      - superset-init
+    healthcheck:
+        test: ["CMD-SHELL", "celery -A superset.tasks.celery_app:app inspect ping -d celery@$$HOSTNAME"]
+
+  superset-beat:
+    <<: *superset-common
+    container_name: superset-beat
+    restart: unless-stopped
+    command: celery --app=superset.tasks.celery_app:app beat --schedule /tmp/celerybeat-schedule --pidfile /tmp/celerybeat.pi
+    depends_on:
+      - superset-init
+
+# EXTENDED 
+  warehouse-db:
+    image: postgres:16
+    container_name: warehouse-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: warehouse
+      POSTGRES_USER: warehouse
+      POSTGRES_PASSWORD: ${WAREHOUSE_DB_PASSWORD}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - warehouse-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "warehouse"]
+      interval: 10s
+      retries: 3
+
+
+volumes:
+  superset-db-data:
+  superset-redis-data:
+  warehouse-db-data:
+
+# Potential init to create superset reader role to acces warehouse on a non-admin role
+  # warehouse-db-init:
+  # image: postgres:18
+  # depends_on:
+  #   warehouse-db:
+  #     condition: service_healthy
+  # environment:
+  #   PGPASSWORD: ${WAREHOUSE_PASSWORD}
+  # command: >
+  #   bash -c "
+  #     psql -h warehouse-db -U warehouse -d warehouse -v ON_ERROR_STOP=1
+  #     -c \"DO \$\$ BEGIN
+  #           IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'superset_reader') THEN
+  #             CREATE ROLE superset_reader LOGIN PASSWORD '${SUPERSET_DB_PASSWORD}';
+  #           END IF;
+  #         END \$\$;\"
+  #     -c \"GRANT CONNECT ON DATABASE warehouse TO superset_reader;\"
+  #     -c \"GRANT USAGE ON SCHEMA public TO superset_reader;\"
+  #     -c \"GRANT SELECT ON ALL TABLES IN SCHEMA public TO superset_reader;\"
+  #   "
