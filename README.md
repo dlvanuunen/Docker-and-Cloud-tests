@@ -5,9 +5,6 @@ A repo for small infrastructure and integration experiments. The goal is to test
 Skills learned:
 - Docker and Docker Compose
 - Container networking and service configuration
-- Building REST APIs with FastAPI
-- Calendar integration with CalDAV
-- Keeping credentials out of AI agents
 
 ## 📂 Projects
 
